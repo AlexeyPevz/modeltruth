@@ -68,6 +68,10 @@ func TestTokenizer(t *testing.T) {
 		{"GLM model billed like DeepSeek fails", "glm-5.3-flashx", tokenizerSamples(871, 871, profileDeltas(t, "deepseek-v3")), StatusFail, "deepseek-v3"},
 		{"Gemini model billed like o200k fails", "gemini-4-argon", tokenizerSamples(4, 4, o200k), StatusFail, "o200k"},
 		{"Gemini model billed like Gemma 3 passes", "gemini-4-argon", tokenizerSamples(34, 34, profileDeltas(t, "gemma3")), StatusPass, "gemma3"},
+		{"Qwen 3 model billed like Qwen passes", "qwen3.8-flash", tokenizerSamples(14, 14, profileDeltas(t, "qwen")), StatusPass, "qwen"},
+		{"Qwen 4 model billed like Qwen 4 passes", "qwen4-max", tokenizerSamples(14, 14, profileDeltas(t, "qwen4")), StatusPass, "qwen4"},
+		{"Qwen 4 model billed like o200k fails", "qwen4-max", tokenizerSamples(10, 10, o200k), StatusFail, "o200k"},
+		{"OpenAI model billed like Qwen 4 fails", "gpt-5.4", tokenizerSamples(14, 14, profileDeltas(t, "qwen4")), StatusFail, "qwen4"},
 		{"Claude billed like the Claude tokenizer passes", "claude-opus-5-5", tokenizerSamples(15, 15, claude), StatusPass, "claude"},
 		{"Claude matching no known tokenizer fails", "claude-sonnet-5", tokenizerSamples(15, 15, ch687), StatusFail, "no known anthropic tokenizer"},
 		{"Claude 4.x without a reference is skipped", "claude-haiku-4-5-20251001", tokenizerSamples(15, 15, ch687), StatusSkip, "no reference anthropic-4 tokenizer"},
@@ -106,7 +110,7 @@ func TestTokenizerFamily(t *testing.T) {
 		{"claude-sonnet-4.6", "anthropic-4"}, {"claude-sonnet-4-20250514", "anthropic-4"}, {"anthropic.claude-haiku-4-5-20251001-v1:0", "anthropic-4"},
 		{"claude-opus-4-1-20250805", "anthropic-4"}, {"claude-opus-4-6-thinking", "anthropic-4"},
 		{"claude-opus-4-7", "anthropic"}, {"claude-opus-4-8-1m", "anthropic"}, {"claude-sonnet-5", "anthropic"},
-		{"[free]deepseek-v4.1-flash", "deepseek"}, {"glm-5.3-flashx", "zhipu"}, {"qwen3.8-flash", "qwen"},
+		{"[free]deepseek-v4.1-flash", "deepseek"}, {"glm-5.3-flashx", "zhipu"}, {"qwen3.8-flash", "qwen"}, {"qwen4-max", "qwen"},
 		{"kimi-k3", ""}, {"grok-4.7", ""},
 	}
 	for _, tt := range tests {
