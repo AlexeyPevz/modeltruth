@@ -68,6 +68,7 @@ var tokenizerBank = []tokenizerProfile{
 	{"deepseek-v3", "deepseek", "deepseek-ai/DeepSeek-V3 tokenizer; equal on 13 A6 deepseek-v4.1 channels", []int{13, 11, 29, 37, 17, 8, 22, 36, 24, 35, 45, 28}},
 	{"glm-4", "zhipu", "THUDM/glm-4-9b-chat-hf and zai-org/GLM-4.5 tokenizers", []int{14, 14, 30, 36, 31, 8, 20, 40, 26, 67, 48, 27}},
 	{"qwen", "qwen", "Qwen2.5 and Qwen3 tokenizers", []int{15, 6, 30, 37, 50, 8, 24, 32, 25, 63, 46, 28}},
+	{"qwen4", "qwen", "Qwen4 tokenizer; equal on A6 qwen4-max channels 4960 and 7405 (2026-12-03)", []int{12, 14, 30, 38, 51, 9, 20, 25, 22, 29, 50, 29}},
 	{"llama3", "meta", "Llama 3.2 tokenizer", []int{16, 14, 29, 36, 17, 8, 19, 30, 26, 40, 49, 27}},
 	{"mistral-nemo", "mistral", "Mistral-Nemo-Instruct-2407 tokenizer", []int{14, 20, 29, 37, 50, 8, 21, 28, 20, 27, 50, 29}},
 	{"minimax-m1", "minimax", "MiniMax-M1 tokenizer", []int{10, 11, 28, 36, 17, 8, 21, 29, 20, 38, 45, 28}},

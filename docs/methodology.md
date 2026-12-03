@@ -191,7 +191,9 @@ model's tokenizer.
 
 The bank (2026-10-28): o200k and cl100k from tiktoken, Gemma 3, DeepSeek-V3,
 GLM-4, Qwen, Llama 3, Mistral Nemo and MiniMax-M1 counted offline from public
-tokenizers; every public profile matched live channels exactly. Claude's
+tokenizers; every public profile matched live channels exactly. On 2026-12-03
+`qwen4` was added to the `qwen` family after two independent A6 `qwen4-max`
+channels agreed on all 12 texts (a different vocabulary from Qwen2.5/Qwen3). Claude's
 tokenizer is closed: its profile is the one LinkAPI (claude-opus-5-5,
 claude-sonnet-5-5, claude-sonnet-5) and three A6 channels agreed on. On
 2026-10-29 it was confirmed against Anthropic's own claude-opus-5-5 (8 texts)
