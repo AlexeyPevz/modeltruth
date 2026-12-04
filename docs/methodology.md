@@ -46,6 +46,13 @@ Layers 1 and 2 and the tokenizer part of layer 3 ship. The others are in develop
   probe must use the same request shape.
 - **Errors are not evidence.** 429, 5xx and timeouts are recorded and excluded;
   a run in which no request succeeded reports `error`, never `pass` or `skip`.
+- **Incomplete evidence is not admission.** A run without failures reports
+  `inconclusive` (CLI exit code 3) instead of `pass` or `warn` when it was
+  interrupted, fewer than 80% of requests succeeded, or any required check
+  (`hidden_prompt`, `channel_consistency`, `usage_sanity`, `response_shape`,
+  `tokenizer`) was skipped — including models with no reference tokenizer yet.
+  Reports carry schema version, timestamp, protocol, optional opaque channel
+  identifier, coverage counts and `tier_proven: false`.
 
 ## Layer 1 thresholds
 
@@ -71,8 +78,9 @@ Layers 1 and 2 and the tokenizer part of layer 3 ship. The others are in develop
   tokens. Text with zero output tokens is a warning.
 - `response_shape`: Anthropic message ids are `msg_01` + 22 base62 characters
   (`msg_vrtx_01…` on Vertex, `msg_bdrk_01…` on Bedrock). `msg_` followed by 32
-  hex characters is a reverse-proxy signature. Gateways legitimately rewrite ids
-  and model names, so this check only warns.
+  hex characters is a reverse-proxy signature and warns. Echoing a different
+  model name than requested (after ignoring provider prefixes, suffixes,
+  separators and case) fails.
 - `stream_shape`: the tiny prompt is sent twice more with `stream: true`
   (OpenAI with `stream_options.include_usage`). An Anthropic stream must be
   `message_start`, then one or more `content_block_start` →

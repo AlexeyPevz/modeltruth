@@ -3,9 +3,29 @@ package checks
 import (
 	"context"
 	"math/rand/v2"
+	"time"
 
 	"github.com/AlexeyPevz/modeltruth/probe"
 )
+
+// ReportSchemaVersion identifies the JSON contract of Report.
+const ReportSchemaVersion = 2
+
+// MinSuccessRate is the minimum fraction of answered requests required for a
+// run without failures to conclude pass or warn rather than inconclusive.
+const MinSuccessRate = 0.80
+
+// requiredChecks are the core checks that must produce a non-skip result for a
+// run to be conclusive. Optional checks such as stream_shape and
+// channel_signature still fail or warn the verdict when they trigger, but
+// skipping them does not invalidate a run whose core checks completed.
+var requiredChecks = []string{
+	"hidden_prompt",
+	"channel_consistency",
+	"usage_sanity",
+	"response_shape",
+	"tokenizer",
+}
 
 // Sender sends one probe request. probe.Endpoint implements it.
 type Sender interface {
@@ -21,18 +41,34 @@ type SampleError struct {
 	Error      string `json:"error"`
 }
 
+// Coverage summarizes how much of a run's required evidence completed.
+type Coverage struct {
+	RequiredChecks  int      `json:"required_checks"`
+	CompletedChecks int      `json:"completed_checks"`
+	SkippedRequired []string `json:"skipped_required,omitempty"`
+	SuccessRate     float64  `json:"success_rate"`
+	MinSuccessRate  float64  `json:"min_success_rate"`
+}
+
 // Report is the outcome of one run against one model. Retries is the total
 // number of repeated attempts across all requests; Interrupted is set when
 // the run was cancelled and the report covers only the requests answered so far.
 type Report struct {
-	Model       string        `json:"model"`
-	Verdict     Status        `json:"verdict"`
-	Requests    int           `json:"requests"`
-	Successful  int           `json:"successful"`
-	Retries     int           `json:"retries,omitempty"`
-	Interrupted bool          `json:"interrupted,omitempty"`
-	Errors      []SampleError `json:"errors,omitempty"`
-	Findings    []Finding     `json:"findings"`
+	SchemaVersion int            `json:"schema_version,omitempty"`
+	ToolVersion   string         `json:"tool_version,omitempty"`
+	CheckedAt     time.Time      `json:"checked_at,omitempty"`
+	Protocol      probe.Protocol `json:"protocol,omitempty"`
+	Channel       string         `json:"channel,omitempty"`
+	Model         string         `json:"model"`
+	Verdict       Status         `json:"verdict"`
+	TierProven    bool           `json:"tier_proven"`
+	Requests      int            `json:"requests"`
+	Successful    int            `json:"successful"`
+	Retries       int            `json:"retries,omitempty"`
+	Interrupted   bool           `json:"interrupted,omitempty"`
+	Coverage      *Coverage      `json:"coverage,omitempty"`
+	Errors        []SampleError  `json:"errors,omitempty"`
+	Findings      []Finding      `json:"findings"`
 }
 
 // Run sends the tiny, medium and TaskProbes task prompts repeats times each,
@@ -83,7 +119,15 @@ func runWith(ctx context.Context, s Sender, protocol probe.Protocol, claimedMode
 	}
 	samples = append(samples, tokenizerRun(ctx, s)...)
 	samples = append(samples, signatureRun(ctx, s, protocol, claimedModel, signatureCities[rand.IntN(len(signatureCities))])...)
-	rep := Report{Model: claimedModel, Requests: len(samples), Interrupted: ctx.Err() != nil}
+	rep := Report{
+		SchemaVersion: ReportSchemaVersion,
+		CheckedAt:     time.Now().UTC(),
+		Protocol:      protocol,
+		Model:         claimedModel,
+		TierProven:    false,
+		Requests:      len(samples),
+		Interrupted:   ctx.Err() != nil,
+	}
 	for _, sample := range samples {
 		rep.Retries += sample.Response.Retries
 		if sample.Err != nil && !answer(sample) {
@@ -103,13 +147,43 @@ func runWith(ctx context.Context, s Sender, protocol probe.Protocol, claimedMode
 		StreamShape(samples),
 		Signature(samples, protocol, claimedModel),
 	}
+	rep.Coverage = computeCoverage(rep.Findings, rep.Successful, len(rep.Errors))
 	rep.Verdict = Verdict(rep.Findings)
-	if rep.Successful == 0 {
+	switch {
+	case rep.Successful == 0:
 		// An endpoint that answered nothing must not read as a clean or
 		// skipped check; transport errors are still never evidence of fraud.
 		rep.Verdict = StatusError
+	case rep.Verdict == StatusFail:
+		// Concrete evidence of tampering or substitution stands even on a
+		// partial run.
+	case rep.Interrupted || rep.Coverage.SuccessRate < MinSuccessRate || len(rep.Coverage.SkippedRequired) > 0:
+		// An incomplete run or a skipped required signal cannot pass.
+		rep.Verdict = StatusInconclusive
 	}
 	return rep
+}
+
+func computeCoverage(findings []Finding, successful, failed int) *Coverage {
+	byCheck := make(map[string]Status, len(findings))
+	for _, f := range findings {
+		byCheck[f.Check] = f.Status
+	}
+	cov := &Coverage{
+		RequiredChecks: len(requiredChecks),
+		MinSuccessRate: MinSuccessRate,
+	}
+	for _, name := range requiredChecks {
+		if st, ok := byCheck[name]; ok && st != StatusSkip {
+			cov.CompletedChecks++
+		} else {
+			cov.SkippedRequired = append(cov.SkippedRequired, name)
+		}
+	}
+	if denom := successful + failed; denom > 0 {
+		cov.SuccessRate = float64(successful) / float64(denom)
+	}
+	return cov
 }
 
 // tokenizerRun sends the base prompt, every tokenizer text, and the base
@@ -151,7 +225,13 @@ func sendRequest(ctx context.Context, s Sender, name string, req probe.Request) 
 // Verdict is the worst status among findings; skips count only when nothing
 // else ran.
 func Verdict(findings []Finding) Status {
-	rank := map[Status]int{StatusSkip: 0, StatusPass: 1, StatusWarn: 2, StatusFail: 3}
+	rank := map[Status]int{
+		StatusSkip:         0,
+		StatusPass:         1,
+		StatusWarn:         2,
+		StatusInconclusive: 3,
+		StatusFail:         4,
+	}
 	worst := StatusSkip
 	for _, f := range findings {
 		if rank[f.Status] > rank[worst] {

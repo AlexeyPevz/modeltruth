@@ -29,7 +29,7 @@ const usageText = `modeltruth checks whether an LLM API endpoint serves the mode
 
 Usage:
   modeltruth check --base-url URL --model NAME [--protocol openai|anthropic]
-                   [--retries N] [--max-wait D] [--json]
+                   [--channel NAME] [--retries N] [--max-wait D] [--json]
   modeltruth collect --base-url URL --model NAME --channel NAME --out FILE
                      [--samples N] [--protocol openai|anthropic] [--system-file FILE]
                      [--max-tokens N] [--retries N] [--max-wait D]
@@ -38,7 +38,8 @@ Usage:
 The API key is read from $MODELTRUTH_API_KEY (override with --api-key-env).
 
 check: Ctrl-C stops the run and prints the report for the requests answered so far.
-Exit codes: 0 no failed checks, 1 usage error or no request succeeded, 2 at least one check failed.
+Exit codes: 0 passed or warned with sufficient coverage, 1 usage error or no request succeeded,
+2 at least one check failed, 3 inconclusive (interrupted, low success rate, or required check skipped).
 
 collect: sends N fingerprint prompts from a trusted key and writes a reference
 bank to FILE (never overwritten). --channel names where the key comes from,
@@ -87,6 +88,7 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	fs.SetOutput(stderr)
 	baseURL := fs.String("base-url", "", "endpoint base URL, e.g. https://api.example.com/v1")
 	model := fs.String("model", "", "model name to request and verify")
+	channel := fs.String("channel", "", "optional opaque channel identifier recorded in the report (not a URL)")
 	protocol := fs.String("protocol", string(probe.ProtocolOpenAI), "wire protocol: openai or anthropic")
 	keyEnv := fs.String("api-key-env", "MODELTRUTH_API_KEY", "environment variable holding the API key")
 	repeats := fs.Int("repeats", 3, "how many times each probe prompt is sent")
@@ -115,6 +117,12 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		fmt.Fprintln(stderr, "--max-wait must be positive")
 		return 1
 	}
+	if *channel != "" {
+		if err := bank.ValidChannel(*channel); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
 	ep := probe.Endpoint{
 		BaseURL:  *baseURL,
 		APIKey:   key,
@@ -125,6 +133,8 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 		MaxWait:  *maxWait,
 	}
 	rep := checks.Run(ctx, ep, ep.Protocol, *model, *repeats)
+	rep.ToolVersion = "modeltruth " + version
+	rep.Channel = *channel
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -138,6 +148,8 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	switch rep.Verdict {
 	case checks.StatusFail:
 		return 2
+	case checks.StatusInconclusive, checks.StatusSkip:
+		return 3
 	case checks.StatusError:
 		return 1
 	}
@@ -149,7 +161,14 @@ func printReport(w io.Writer, rep checks.Report) {
 	if rep.Retries > 0 {
 		retried = fmt.Sprintf(", %d retries", rep.Retries)
 	}
-	fmt.Fprintf(w, "model:    %s\nrequests: %d (%d ok%s)\nverdict:  %s\n", rep.Model, rep.Requests, rep.Successful, retried, strings.ToUpper(string(rep.Verdict)))
+	fmt.Fprintf(w, "model:    %s\n", rep.Model)
+	if rep.Channel != "" {
+		fmt.Fprintf(w, "channel:  %s\n", rep.Channel)
+	}
+	fmt.Fprintf(w, "requests: %d (%d ok%s)\nverdict:  %s\n", rep.Requests, rep.Successful, retried, strings.ToUpper(string(rep.Verdict)))
+	if rep.Coverage != nil && rep.Verdict == checks.StatusInconclusive {
+		fmt.Fprintf(w, "coverage: %d/%d required checks, %.0f%% answered\n", rep.Coverage.CompletedChecks, rep.Coverage.RequiredChecks, rep.Coverage.SuccessRate*100)
+	}
 	if rep.Interrupted {
 		fmt.Fprintln(w, "interrupted: the report covers only the requests answered before the run was stopped")
 	}

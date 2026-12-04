@@ -274,3 +274,16 @@ func TestSendStreamCutInsideEventIsAnError(t *testing.T) {
 		}
 	}
 }
+
+func TestParseStream(t *testing.T) {
+	body := "data: {\"id\":\"chatcmpl-1\",\"model\":\"gpt-6-sol\",\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n" +
+		"data: {\"id\":\"chatcmpl-1\",\"model\":\"gpt-6-sol\",\"choices\":[],\"usage\":{\"prompt_tokens\":14,\"completion_tokens\":1}}\n\n" +
+		"data: [DONE]\n\n"
+	var out Response
+	if err := ParseStream(ProtocolOpenAI, []byte(body), &out); err != nil {
+		t.Fatalf("ParseStream: %v", err)
+	}
+	if out.Model != "gpt-6-sol" || out.Text != "ok" || out.Usage.InputTokens != 14 || out.Stream == nil || !out.Stream.Usage {
+		t.Fatalf("unexpected response: %+v (stream=%+v)", out, out.Stream)
+	}
+}
