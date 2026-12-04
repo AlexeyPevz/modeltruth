@@ -20,6 +20,11 @@ const (
 	StatusWarn Status = "warn"
 	StatusFail Status = "fail"
 	StatusSkip Status = "skip"
+	// StatusInconclusive means the endpoint answered some requests without
+	// failing any check, but the run lacked enough evidence to pass (for
+	// example, an interrupted run, too many failed requests, or a required
+	// check that was skipped).
+	StatusInconclusive Status = "inconclusive"
 	// StatusError means no request succeeded, so nothing was checked.
 	StatusError Status = "error"
 )
@@ -233,8 +238,9 @@ func UsageSanity(samples []Sample) Finding {
 	return f
 }
 
-// ResponseShape warns when ids or the echoed model name do not look like the
-// claimed provider. Gateways legitimately rewrite both, so this never fails.
+// ResponseShape fails when a response echoes a different model name than
+// claimed, and warns when Anthropic-style message ids do not match the vendor
+// format.
 func ResponseShape(samples []Sample, claimedModel string) Finding {
 	f := Finding{Check: "response_shape"}
 	responses := ok(samples, "")
@@ -242,7 +248,7 @@ func ResponseShape(samples []Sample, claimedModel string) Finding {
 		f.Status, f.Summary = StatusSkip, "no successful responses"
 		return f
 	}
-	var problems, badIDs []string
+	var problems, badIDs, badModels []string
 	models := map[string]bool{}
 	for _, r := range responses {
 		if strings.HasPrefix(r.ID, "msg_") && !anthropicMessageID.MatchString(r.ID) {
@@ -250,14 +256,19 @@ func ResponseShape(samples []Sample, claimedModel string) Finding {
 		}
 		if r.Model != "" && !sameModel(claimedModel, r.Model) && !models[r.Model] {
 			models[r.Model] = true
+			badModels = append(badModels, r.Model)
 			problems = append(problems, fmt.Sprintf("response names model %q, requested %q", r.Model, claimedModel))
 		}
 	}
 	if len(badIDs) > 0 {
 		problems = append([]string{fmt.Sprintf("%d of %d message ids are not in Anthropic format (e.g. %q)", len(badIDs), len(responses), badIDs[0])}, problems...)
 	}
-	f.Evidence = map[string]any{"problems": problems, "non_anthropic_ids": badIDs}
-	if len(problems) > 0 {
+	f.Evidence = map[string]any{"problems": problems, "non_anthropic_ids": badIDs, "mismatched_models": badModels}
+	switch {
+	case len(badModels) > 0:
+		f.Status, f.Summary = StatusFail, strings.Join(problems, "; ")
+		return f
+	case len(problems) > 0:
 		f.Status, f.Summary = StatusWarn, strings.Join(problems, "; ")
 		return f
 	}

@@ -102,7 +102,8 @@ func TestResponseShape(t *testing.T) {
 		{"vertex and bedrock ids pass", "claude-opus-5-5", []Sample{withShape("msg_vrtx_01MzmDFUhapVJeHMhAUX2ZwC", "claude-opus-5-5"), withShape("msg_bdrk_01MzmDFUhapVJeHMhAUX2ZwC", "claude-opus-5-5")}, StatusPass},
 		{"gateway rewritten id and prefixed model pass", "claude-opus-5-5", []Sample{withShape("chatcmpl-a73d4121-2303-4e01-a4ac-fc3496f1cad9", "relay:claude-opus-5-5:token")}, StatusPass},
 		{"hex message id is not anthropic format", "claude-haiku-4-5", []Sample{withShape("msg_cc21a0ac599b481db52475720dd9f6a7", "claude-haiku-4-5")}, StatusWarn},
-		{"different model echoed warns", "claude-opus-5", []Sample{withShape("msg_01MzmDFUhapVJeHMhAUX2ZwC", "qwen3.8-max-free")}, StatusWarn},
+		{"different model echoed fails", "claude-opus-5", []Sample{withShape("msg_01MzmDFUhapVJeHMhAUX2ZwC", "qwen3.8-max-free")}, StatusFail},
+		{"different model echoed with bad id fails", "claude-opus-5", []Sample{withShape("msg_cc21a0ac599b481db52475720dd9f6a7", "claude-haiku-4-5")}, StatusFail},
 		{"model echo ignores separators and case", "gpt-5.6-sol", []Sample{withShape("chatcmpl-x", "openai/GPT-5.6-Sol")}, StatusPass},
 		{"no successful samples skips", "m", []Sample{{Probe: ProbeTiny, Err: errors.New("x")}}, StatusSkip},
 	}
@@ -111,6 +112,12 @@ func TestResponseShape(t *testing.T) {
 			got := ResponseShape(tt.samples, tt.claimed)
 			if got.Status != tt.want {
 				t.Errorf("status = %q, want %q (%s)", got.Status, tt.want, got.Summary)
+			}
+			if tt.want == StatusFail {
+				mismatched, ok := got.Evidence["mismatched_models"].([]string)
+				if !ok || len(mismatched) == 0 {
+					t.Errorf("expected mismatched_models in evidence, got %+v", got.Evidence)
+				}
 			}
 		})
 	}

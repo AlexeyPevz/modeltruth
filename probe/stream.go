@@ -69,18 +69,22 @@ func parseSSE(raw []byte) ([]sseEvent, error) {
 	return out, nil
 }
 
-// parseStream fills out from an event stream. An error event inside the
-// stream or a body cut off mid-event is returned as an error: it is an
-// upstream failure, not a shape.
-func (e Endpoint) parseStream(raw []byte, out *Response) error {
+// ParseStream parses a server-sent event response body for protocol into out.
+// An error event inside the stream or a body cut off mid-event is returned as
+// an error: it is an upstream failure, not a shape.
+func ParseStream(protocol Protocol, raw []byte, out *Response) error {
 	events, err := parseSSE(raw)
 	if err != nil {
 		return err
 	}
-	if e.protocol() == ProtocolAnthropic {
+	if protocol == ProtocolAnthropic {
 		return parseAnthropicStream(events, out)
 	}
 	return parseOpenAIStream(events, out)
+}
+
+func (e Endpoint) parseStream(raw []byte, out *Response) error {
+	return ParseStream(e.protocol(), raw, out)
 }
 
 func parseOpenAIStream(events []sseEvent, out *Response) error {

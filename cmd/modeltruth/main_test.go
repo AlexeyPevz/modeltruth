@@ -16,30 +16,79 @@ import (
 func TestRunCheckExitCodes(t *testing.T) {
 	tests := []struct {
 		name     string
+		model    string
+		echo     string
 		input    int
 		wantCode int
 		wantText string
 	}{
-		{"clean endpoint exits 0", 12, 0, "verdict:  PASS"},
-		{"hidden prompt exits 2", 4500, 2, "verdict:  FAIL"},
+		{"clean endpoint with known tokenizer exits 0", "gpt-6-sol", "gpt-6-sol", 12, 0, "verdict:  PASS"},
+		{"hidden prompt exits 2", "gpt-6-sol", "gpt-6-sol", 4500, 2, "verdict:  FAIL"},
+		{"echoed different model exits 2", "gpt-6-sol", "gpt-4.1-mini", 12, 2, "verdict:  FAIL"},
+		{"unknown alias without reference tokenizer exits 3", "kimi-k3", "kimi-k3", 12, 3, "verdict:  INCONCLUSIVE"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				answer(w, r, tt.input)
+				answerFor(w, r, tt.echo, tt.input)
 			}))
 			defer srv.Close()
 			t.Setenv("MODELTRUTH_API_KEY", "test-key")
 			var out, errOut bytes.Buffer
-			code := run(context.Background(), []string{"check", "--base-url", srv.URL, "--model", "kimi-k3"}, &out, &errOut)
+			code := run(context.Background(), []string{"check", "--base-url", srv.URL, "--model", tt.model}, &out, &errOut)
 			if code != tt.wantCode {
-				t.Errorf("exit code = %d, want %d; stderr: %s", code, tt.wantCode, errOut.String())
+				t.Errorf("exit code = %d, want %d; stderr: %s\n%s", code, tt.wantCode, errOut.String(), out.String())
 			}
 			if !strings.Contains(out.String(), tt.wantText) {
 				t.Errorf("output missing %q:\n%s", tt.wantText, out.String())
 			}
 		})
 	}
+}
+
+func TestRunCheckMetadataAndChannel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answerFor(w, r, "gpt-6-sol", 12)
+	}))
+	defer srv.Close()
+	t.Setenv("MODELTRUTH_API_KEY", "test-key")
+	t.Run("json includes schema, tool version, timestamp, channel and coverage", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		code := run(context.Background(), []string{"check", "--base-url", srv.URL, "--model", "gpt-6-sol", "--channel", "openai-direct", "--repeats", "1", "--json"}, &out, &errOut)
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0; stderr: %s\n%s", code, errOut.String(), out.String())
+		}
+		var rep struct {
+			SchemaVersion int    `json:"schema_version"`
+			ToolVersion   string `json:"tool_version"`
+			CheckedAt     string `json:"checked_at"`
+			Protocol      string `json:"protocol"`
+			Channel       string `json:"channel"`
+			Verdict       string `json:"verdict"`
+			TierProven    bool   `json:"tier_proven"`
+			Coverage      *struct {
+				RequiredChecks  int     `json:"required_checks"`
+				CompletedChecks int     `json:"completed_checks"`
+				SuccessRate     float64 `json:"success_rate"`
+			} `json:"coverage"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+			t.Fatalf("decode report: %v\n%s", err, out.String())
+		}
+		if rep.SchemaVersion != 2 || rep.ToolVersion == "" || rep.CheckedAt == "" || rep.Protocol != "openai" || rep.Channel != "openai-direct" || rep.Verdict != "pass" || rep.TierProven {
+			t.Errorf("unexpected metadata: %+v", rep)
+		}
+		if rep.Coverage == nil || rep.Coverage.RequiredChecks != 5 || rep.Coverage.CompletedChecks != 5 || rep.Coverage.SuccessRate != 1 {
+			t.Errorf("unexpected coverage: %+v", rep.Coverage)
+		}
+	})
+	t.Run("channel rejects URLs", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		code := run(context.Background(), []string{"check", "--base-url", srv.URL, "--model", "gpt-6-sol", "--channel", "https://api.example.com/v1"}, &out, &errOut)
+		if code != 1 {
+			t.Errorf("exit code = %d, want 1", code)
+		}
+	})
 }
 
 func TestRunCheckFailingEndpointIsAnError(t *testing.T) {
@@ -61,11 +110,27 @@ func TestRunCheckFailingEndpointIsAnError(t *testing.T) {
 	}
 }
 
-// answer replies like an OpenAI endpoint that bills base plus two tokens per
-// three characters of the messages: plausible for every check, and kimi-k3
-// has no reference tokenizer to match. Stream requests get an SSE stream
-// with usage in the final chunk.
-func answer(w http.ResponseWriter, r *http.Request, base int) {
+// o200kDeltas are the reference token counts added by the tokenizer probe
+// texts under o200k, so synthetic gpt-* servers in CLI tests pass honestly.
+var o200kDeltas = map[string]int{
+	"東京都庁の展望台から富士山が見えた。": 16,
+	"🙂🚀🧪🦀🧇": 12,
+	"antidisestablishmentarianism pneumonoultramicroscopicsilicovolcanoconiosis floccinaucinihilipilification": 28,
+	"func main() { for i := 0; i < 10; i++ { fmt.Printf(\"%d\\t%x\\n\", i<<2, i^7) } }":                        36,
+	"31415926535897932384626433832795028841971693993751":                                                       17,
+	"a\n\n\n    b\t\t c          d":                                                                            8,
+	"Съешь же ещё этих мягких французских булок, да выпей чаю.":                                                19,
+	"다람쥐 헌 쳇바퀴에 타고파. 키스의 고유조건은 입술끼리 만나야 하고":                                                                    32,
+	"نص حكيم له سر قاطع وذو شأن عظيم مكتوب على ثوب أخضر":                                                       21,
+	"ऋषियों को सताने वाले दुष्ट राक्षसों के राजा रावण का सर्वनाश करने वाले":                                    26,
+	"∑_{i=1}^{n} i² = n(n+1)(2n+1)/6 ∀n∈ℕ, ∫₀^∞ e^{−x²} dx = √π/2":                                             49,
+	"https://example.com/api/v2/users?id=8f3a9c&sort=desc&page=17#section-4":                                   27,
+}
+
+// answerFor replies like an OpenAI endpoint that bills tokenizer probes under
+// o200k and all other prompts at two tokens per three characters. Stream
+// requests get an SSE stream with usage in the final chunk.
+func answerFor(w http.ResponseWriter, r *http.Request, echoModel string, base int) {
 	var body struct {
 		Stream   bool `json:"stream"`
 		Messages []struct {
@@ -75,23 +140,33 @@ func answer(w http.ResponseWriter, r *http.Request, base int) {
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	input := base
 	for _, m := range body.Messages {
+		const tokBase = "Reply with OK."
+		if m.Content == tokBase {
+			continue
+		}
+		if text, ok := strings.CutPrefix(m.Content, tokBase+"\n"); ok {
+			if d, ok := o200kDeltas[text]; ok {
+				input += d
+				continue
+			}
+		}
 		input += utf8.RuneCountInString(m.Content) * 2 / 3
 	}
 	usage := `"usage":{"prompt_tokens":` + itoa(input) + `,"completion_tokens":1}`
 	if body.Stream {
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte(`data: {"id":"chatcmpl-1","model":"kimi-k3","choices":[{"delta":{"content":"ok"}}],"usage":null}` + "\n\n" +
-			`data: {"id":"chatcmpl-1","model":"kimi-k3","choices":[],` + usage + `}` + "\n\n" +
+		_, _ = w.Write([]byte(`data: {"id":"chatcmpl-1","model":"` + echoModel + `","choices":[{"delta":{"content":"ok"}}],"usage":null}` + "\n\n" +
+			`data: {"id":"chatcmpl-1","model":"` + echoModel + `","choices":[],` + usage + `}` + "\n\n" +
 			"data: [DONE]\n\n"))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write([]byte(`{"id":"chatcmpl-1","model":"kimi-k3","choices":[{"message":{"content":"ok"}}],` + usage + `}`))
+	_, _ = w.Write([]byte(`{"id":"chatcmpl-1","model":"` + echoModel + `","choices":[{"message":{"content":"ok"}}],` + usage + `}`))
 }
 
-// usageHandler answers like the clean endpoint in TestRunCheckExitCodes.
+// usageHandler answers like a clean gpt-6-sol endpoint.
 func usageHandler(w http.ResponseWriter, r *http.Request) {
-	answer(w, r, 12)
+	answerFor(w, r, "gpt-6-sol", 12)
 }
 
 func TestRunCheckRetries(t *testing.T) {
@@ -108,7 +183,7 @@ func TestRunCheckRetries(t *testing.T) {
 		}))
 		defer srv.Close()
 		var out, errOut bytes.Buffer
-		code := run(context.Background(), []string{"check", "--base-url", srv.URL, "--model", "kimi-k3", "--repeats", "1"}, &out, &errOut)
+		code := run(context.Background(), []string{"check", "--base-url", srv.URL, "--model", "gpt-6-sol", "--repeats", "1"}, &out, &errOut)
 		if code != 0 {
 			t.Errorf("exit code = %d, want 0; stderr: %s\n%s", code, errOut.String(), out.String())
 		}
@@ -172,7 +247,7 @@ func TestRunCheckInterrupted(t *testing.T) {
 		wantCode int
 		wantText []string
 	}{
-		{"partial report after some answers", 4, 0, []string{"requests: 3 (3 ok)", "interrupted:"}},
+		{"partial report after some answers exits 3 as inconclusive", 4, 3, []string{"requests: 3 (3 ok)", "verdict:  INCONCLUSIVE", "interrupted:"}},
 		{"no answer before the interrupt exits 1", 1, 1, []string{"requests: 0 (0 ok)", "verdict:  ERROR", "interrupted:"}},
 	}
 	for _, tt := range tests {
@@ -193,7 +268,7 @@ func TestRunCheckInterrupted(t *testing.T) {
 			}))
 			defer srv.Close()
 			var out, errOut bytes.Buffer
-			code := run(ctx, []string{"check", "--base-url", srv.URL, "--model", "kimi-k3"}, &out, &errOut)
+			code := run(ctx, []string{"check", "--base-url", srv.URL, "--model", "gpt-6-sol"}, &out, &errOut)
 			if code != tt.wantCode {
 				t.Errorf("exit code = %d, want %d\n%s", code, tt.wantCode, out.String())
 			}

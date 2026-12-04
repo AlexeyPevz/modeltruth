@@ -263,5 +263,128 @@ func TestRunRetriesAndInterrupt(t *testing.T) {
 		if !rep.Interrupted || rep.Requests != 3 || rep.Successful != 3 || len(rep.Errors) != 0 {
 			t.Errorf("interrupted %v, requests %d, successful %d, errors %+v; want true, 3, 3, none", rep.Interrupted, rep.Requests, rep.Successful, rep.Errors)
 		}
+		if rep.Verdict != StatusInconclusive {
+			t.Errorf("verdict = %q, want %q for an interrupted run", rep.Verdict, StatusInconclusive)
+		}
+	})
+}
+
+func TestRunStrictVerdictAndCoverage(t *testing.T) {
+	clean := func(model string) func(int, probe.Request) (probe.Response, error) {
+		return func(_ int, req probe.Request) (probe.Response, error) {
+			return probe.Response{
+				HTTPStatus: 200,
+				ID:         "msg_01MzmDFUhapVJeHMhAUX2ZwC",
+				Model:      model,
+				Text:       "ok",
+				Usage:      probe.Usage{InputTokens: cleanInput(req), OutputTokens: 1},
+			}, nil
+		}
+	}
+
+	t.Run("one answer out of full run is inconclusive, not pass", func(t *testing.T) {
+		s := &fakeSender{responses: func(i int, req probe.Request) (probe.Response, error) {
+			if i == 0 {
+				return clean("claude-sonnet-5")(i, req)
+			}
+			return probe.Response{HTTPStatus: 503}, errors.New("probe: HTTP 503: busy")
+		}}
+		rep := Run(context.Background(), s, probe.ProtocolOpenAI, "claude-sonnet-5", 3)
+		if rep.Verdict != StatusInconclusive {
+			t.Fatalf("verdict = %q, want %q: %+v", rep.Verdict, StatusInconclusive, rep.Findings)
+		}
+		if rep.Successful != 1 {
+			t.Errorf("successful = %d, want 1", rep.Successful)
+		}
+		if rep.Coverage == nil || rep.Coverage.SuccessRate >= MinSuccessRate || len(rep.Coverage.SkippedRequired) == 0 {
+			t.Errorf("unexpected coverage = %+v", rep.Coverage)
+		}
+		if rep.TierProven {
+			t.Errorf("tier_proven = true, want false")
+		}
+	})
+
+	t.Run("unknown model alias without tokenizer reference is inconclusive", func(t *testing.T) {
+		s := &fakeSender{responses: clean("kimi-k3")}
+		rep := Run(context.Background(), s, probe.ProtocolOpenAI, "kimi-k3", 3)
+		if rep.Verdict != StatusInconclusive {
+			t.Fatalf("verdict = %q, want %q: %+v", rep.Verdict, StatusInconclusive, rep.Findings)
+		}
+		if rep.Coverage == nil || len(rep.Coverage.SkippedRequired) != 1 || rep.Coverage.SkippedRequired[0] != "tokenizer" {
+			t.Errorf("skipped_required = %+v, want [tokenizer]", rep.Coverage)
+		}
+	})
+
+	t.Run("skipped tokenizer on known model is inconclusive", func(t *testing.T) {
+		s := &fakeSender{responses: func(i int, req probe.Request) (probe.Response, error) {
+			if req.User == tokenizerBase || strings.HasPrefix(req.User, tokenizerBase+"\n") {
+				return probe.Response{HTTPStatus: 503}, errors.New("probe: HTTP 503: busy")
+			}
+			return clean("claude-sonnet-5")(i, req)
+		}}
+		rep := Run(context.Background(), s, probe.ProtocolOpenAI, "claude-sonnet-5", 3)
+		if rep.Verdict != StatusInconclusive {
+			t.Fatalf("verdict = %q, want %q: %+v", rep.Verdict, StatusInconclusive, rep.Findings)
+		}
+		if rep.Coverage == nil || len(rep.Coverage.SkippedRequired) == 0 || rep.Coverage.SkippedRequired[0] != "tokenizer" {
+			t.Errorf("coverage = %+v, want tokenizer in skipped_required", rep.Coverage)
+		}
+	})
+
+	t.Run("unstable tokenizer base is inconclusive even when all requests return 200", func(t *testing.T) {
+		baseCalls := 0
+		s := &fakeSender{responses: func(i int, req probe.Request) (probe.Response, error) {
+			r, err := clean("claude-sonnet-5")(i, req)
+			if req.User == tokenizerBase {
+				baseCalls++
+				if baseCalls == 2 {
+					r.Usage.InputTokens += 5
+				}
+			}
+			return r, err
+		}}
+		rep := Run(context.Background(), s, probe.ProtocolOpenAI, "claude-sonnet-5", 3)
+		if rep.Verdict != StatusInconclusive {
+			t.Fatalf("verdict = %q, want %q: %+v", rep.Verdict, StatusInconclusive, rep.Findings)
+		}
+	})
+
+	t.Run("model echo mismatch fails even on unknown alias", func(t *testing.T) {
+		s := &fakeSender{responses: clean("claude-haiku-4-5")}
+		rep := Run(context.Background(), s, probe.ProtocolOpenAI, "kimi-k3", 3)
+		if rep.Verdict != StatusFail {
+			t.Fatalf("verdict = %q, want %q: %+v", rep.Verdict, StatusFail, rep.Findings)
+		}
+	})
+
+	t.Run("model echo mismatch fails on known model", func(t *testing.T) {
+		s := &fakeSender{responses: clean("claude-haiku-4-5")}
+		rep := Run(context.Background(), s, probe.ProtocolOpenAI, "claude-sonnet-5", 3)
+		if rep.Verdict != StatusFail {
+			t.Fatalf("verdict = %q, want %q: %+v", rep.Verdict, StatusFail, rep.Findings)
+		}
+	})
+
+	t.Run("clean run populates evidence metadata and coverage", func(t *testing.T) {
+		s := &fakeSender{responses: clean("claude-sonnet-5")}
+		rep := Run(context.Background(), s, probe.ProtocolOpenAI, "claude-sonnet-5", 3)
+		if rep.Verdict != StatusPass {
+			t.Fatalf("verdict = %q, want %q", rep.Verdict, StatusPass)
+		}
+		if rep.SchemaVersion != ReportSchemaVersion {
+			t.Errorf("schema_version = %d, want %d", rep.SchemaVersion, ReportSchemaVersion)
+		}
+		if rep.CheckedAt.IsZero() {
+			t.Errorf("checked_at must be set")
+		}
+		if rep.Protocol != probe.ProtocolOpenAI {
+			t.Errorf("protocol = %q, want %q", rep.Protocol, probe.ProtocolOpenAI)
+		}
+		if rep.TierProven {
+			t.Errorf("tier_proven = true, want false")
+		}
+		if rep.Coverage == nil || rep.Coverage.RequiredChecks != 5 || rep.Coverage.CompletedChecks != 5 || len(rep.Coverage.SkippedRequired) != 0 || rep.Coverage.SuccessRate != 1 {
+			t.Errorf("coverage = %+v, want 5/5 completed and 1.0 success rate", rep.Coverage)
+		}
 	})
 }

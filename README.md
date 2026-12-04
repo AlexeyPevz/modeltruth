@@ -50,9 +50,12 @@ requests with its last HTTP status.
 Ctrl-C stops the run and prints the report for the requests answered so far,
 marked as interrupted; the request in flight is dropped.
 
-Exit codes: `0` no failed checks, `1` usage error or no request succeeded
-(verdict `error`, failed requests are listed in the report; also after Ctrl-C
-before the first answer), `2` at least one check failed.
+Exit codes: `0` passed or warned with sufficient coverage, `1` usage error or no
+request succeeded (verdict `error`, failed requests are listed in the report;
+also after Ctrl-C before the first answer), `2` at least one check failed
+(verdict `fail`), `3` inconclusive (verdict `inconclusive`: interrupted run,
+fewer than 80% of requests answered, or a required check skipped — for example a
+model with no reference tokenizer yet).
 
 ## What is checked today
 
@@ -138,8 +141,10 @@ differing field. The tier check that uses banks is not wired into `check` yet.
   drawn per run, so a relay cannot match one fixed probe string; every request
   inside a run is identical so their sizes can be compared. Fully templated
   prompts arrive with the fingerprint layers.
-- No reference, no accusation: a check that lacks reference data for the
-  claimed model reports `skip`, never `fail`.
+- No reference, no accusation — and no silent admission: a check that lacks
+  reference data for the claimed model reports `skip`, never `fail`, and a run
+  where a required check skipped or too few requests answered ends with verdict
+  `inconclusive` (exit code `3`) rather than `pass`.
 - Transport and upstream errors (429, 5xx, timeouts) are never counted as
   evidence of substitution. They are reported, and a run in which no request
   succeeded ends with verdict `error` instead of a silent pass. Retries are not
